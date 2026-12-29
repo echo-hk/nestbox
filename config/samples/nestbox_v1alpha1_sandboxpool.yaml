@@ -1,0 +1,9 @@
+apiVersion: nestbox.echo-hk.github.io/v1alpha1
+kind: SandboxPool
+metadata:
+  labels:
+    app.kubernetes.io/name: nestbox
+    app.kubernetes.io/managed-by: kustomize
+  name: sandboxpool-sample
+spec:
+  # TODO(user): Add fields here

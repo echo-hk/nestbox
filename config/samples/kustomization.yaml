@@ -1,0 +1,5 @@
+## Append samples of your project ##
+resources:
+- nestbox_v1alpha1_sandbox.yaml
+- nestbox_v1alpha1_sandboxpool.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

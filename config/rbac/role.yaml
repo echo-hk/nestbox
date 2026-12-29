@@ -1,0 +1,35 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - nestbox.echo-hk.github.io
+  resources:
+  - sandboxes
+  - sandboxpools
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - nestbox.echo-hk.github.io
+  resources:
+  - sandboxes/finalizers
+  - sandboxpools/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - nestbox.echo-hk.github.io
+  resources:
+  - sandboxes/status
+  - sandboxpools/status
+  verbs:
+  - get
+  - patch
+  - update
