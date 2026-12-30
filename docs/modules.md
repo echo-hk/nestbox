@@ -58,7 +58,7 @@
 | `spec.claim` | nestbox-api | `owner`、`requestHash`、`claimedAt`。为空表示没被领走 |
 | `spec.expiresAt` | nestbox-api | 租约到期时间，绝对时间 |
 | `status.phase` | Sandbox 控制器 | 只用于展示和筛选 |
-| `status.podUID`、`status.podIP` | Sandbox 控制器 | 对应的 Pod |
+| `status.podUID`、`status.podIP` | Sandbox 控制器 | 对应的 Pod。只在从缓存里看到 Pod 之后才写，原因见第 3 节 |
 | `status.conditions` | Sandbox 控制器 | 失败原因等细节 |
 
 标签：`pool`、`claimed`、`owner`、`request-hash`，只为了能按条件查询。它们和 `spec.claim` 在同一次更新里写入，所以不会不一致。
@@ -67,6 +67,16 @@
 
 - `spec.template` 创建后不能改。
 - `spec.claim` 写入后不能改也不能清空。这是防止重复领取的第二道保险：即使代码有 bug，API Server 也会拒绝。
+
+**`spec.claim` 的规则要写在 `spec` 这一层，不能写在 `claim` 字段上。** 引用了 `oldSelf` 的规则，只有新旧对象里都有这个字段时才会执行。`claim` 是可选字段，一旦被清空，写在它上面的规则就直接跳过。用 envtest（K8s 1.37）实测的结果：
+
+| 操作 | 规则写在 `claim` 上 | 规则写在 `spec` 上 |
+|---|---|---|
+| 第一次写入 | 允许 | 允许 |
+| 改成别人 | 拒绝 | 拒绝 |
+| 清空 | **允许，漏了** | 拒绝 |
+
+`spec.template` 设为必填就没有这个问题，因为它不可能被清空。
 
 ### SandboxPool
 
@@ -105,25 +115,26 @@ phase 每次都**从事实重新计算**，不要写成"从上一个状态跳到
 4. 查找同名 Pod：
    - 没有 Pod，且 `status.podUID` 为空：从未创建过，创建。
    - 没有 Pod，但 `status.podUID` 有值：曾经有过，标记 `Failed`，不重建。
-5. 重新计算 phase，有变化才写 `status`。
+5. 重新计算 phase，有变化才写 `status`。`podUID` 取自缓存里读到的 Pod，不取自创建请求的返回值。
 6. 算出下一次需要检查的时间（租约到期、启动超时，取较早的），用 `RequeueAfter` 定时。
 
 ### 关键设计
 
 - **Pod 名等于 Sandbox 名**。缓存有延迟时重复创建会得到 `AlreadyExists`，当作成功处理，不会多建。
 - **Pod 丢了不重建**。里面的文件和进程已经没了，悄悄换一个新的会让 Agent 以为状态还在。空闲的 `Failed` 沙箱由池子替换；已领走的保留到租约到期，让用户能看到原因。
+- **`status.podUID` 要等缓存里看到 Pod 之后才写**。Sandbox 和 Pod 是两份独立的缓存，更新有先后。如果创建 Pod 后立刻把返回的 UID 写进 `status`，下一次对账可能读到新的 Sandbox（`podUID` 有值），却读不到刚创建的 Pod，于是误判为"曾经有过，丢了"，标记 `Failed`，池子再把这个好沙箱删掉。等看到了再写，"`podUID` 有值但没有 Pod"才真的表示 Pod 丢了。代价是 Pod 如果在被看到之前就消失，会重建一个；这时沙箱还没就绪，不可能被领走，所以是安全的。（由推理得出，尚未用测试复现。）
 - **到期删除要带前置条件**（`Preconditions` 里的 UID 和 `resourceVersion`）。否则会出现：用户刚续期，控制器的缓存还是旧的，把沙箱删了。带上条件后，API Server 返回 409，重新对账即可。
 - **定时器不怕重启**。到期时间存在对象里，控制器重启后会重新遍历所有对象，定时自动恢复。
 
 ### 任务拆分
 
-1. 定义字段，生成 CRD，手动创建一个 Sandbox 看看。
+1. 定义字段和校验规则，生成 CRD，手动创建一个 Sandbox 看看。测试 `spec.claim` 的三种操作：第一次写入、改成别人、清空。
 2. 只做创建 Pod，设置 OwnerReference。
 3. 把"计算 phase"写成一个没有副作用的函数，先写单元测试。
-4. 加上启动超时和 `Failed`。
+4. 加上启动超时和 `Failed`。测试缓存延迟：Pod 刚创建，紧接着的下一次对账读取 Pod 返回 NotFound，这时不能标记 `Failed`。可以用 controller-runtime 的 `interceptor` 模拟。
 5. 加上租约回收，测试"到期瞬间续期"。
 
-**要能回答**：为什么 Reconcile 只收到名字，而不是事件内容？
+**要能回答**：为什么 Reconcile 只收到名字，而不是事件内容？为什么 Pod 创建成功了，紧接着却可能读不到它？
 
 ## 4. SandboxPool 控制器
 
@@ -301,7 +312,7 @@ runtime 完全不依赖 K8s，可以在 Linux 上单独开发和测试：
 | 根文件系统 | 只读，另挂 `/workspace` 和 `/tmp` 并限制大小 | 防止写满节点磁盘 |
 | CPU、内存、临时存储 | 都设上限 | 防止影响其他沙箱 |
 
-**内存**：路线图里写的 128 MB 可能不够。gVisor 自身也占用这份额度；而且从用户报告看，超限时被杀的是**整个沙箱**，不只是出错的进程。建议从 256 MB 开始实测。进程数限制在 gVisor 下的表现也和 runc 不同，要实测。
+**内存**：128 MB 可能不够。gVisor 自身也占用这份额度；而且从用户报告看，超限时被杀的是**整个沙箱**，不只是出错的进程。建议从 256 MB 开始实测。进程数限制在 gVisor 下的表现也和 runc 不同，要实测。
 
 **runtime 怎么放进去**：第一版直接打进沙箱镜像。以后要支持任意镜像时，再用 init container 拷贝进去。
 
@@ -384,9 +395,9 @@ target = ceil(λ·L + z·sqrt(λ·L))      再限制在 [min, max] 之间
 
 **部署**：Kustomize 清单；控制器开启选主；`nestbox-api` 跑 2 个副本，用来验证多副本下仍然正确。
 
-## 11. 建议的里程碑调整
+## 11. 里程碑调整
 
-新架构比原路线图多了 runtime、MCP、配额、幂等、文件和会话。建议这样排：
+已合并到 [ROADMAP.md](../ROADMAP.md)，任务和进度以那里为准，这里只保留概览。新架构比原路线图多了 runtime、MCP、配额、幂等、文件和会话，所以这样排：
 
 | 里程碑 | 内容 | 完成标准 |
 |---|---|---|

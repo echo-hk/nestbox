@@ -1,6 +1,6 @@
 # Local cluster for Nestbox: a single node, to fit a server with 8 GB of memory.
 # The API server listens on 127.0.0.1 only, which is the kind default.
-# gVisor is added in milestone 4.
+# gVisor is added in milestone 5.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: nestbox

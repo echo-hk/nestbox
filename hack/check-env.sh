@@ -30,7 +30,7 @@ row "disk free" "$(df -h . | awk 'NR==2 {print $4}')"
 if [ "$(stat -fc %T /sys/fs/cgroup 2>/dev/null)" = "cgroup2fs" ]; then
   row "cgroup" "v2"
 else
-  row "cgroup" "v1 or hybrid (gVisor in kind may fail, see milestone 4)"
+  row "cgroup" "v1 or hybrid (gVisor in kind may fail, see milestone 5)"
 fi
 
 if command -v wslinfo >/dev/null 2>&1; then
